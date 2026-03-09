@@ -1,0 +1,153 @@
+"""
+🔍 Auto Find Job — LATAM Job Scraper
+Punto de entrada principal.
+Ejecuta todos los scrapers configurados y notifica por Telegram.
+"""
+import argparse
+import logging
+import sys
+import time
+
+from config.settings import LOG_LEVEL, SCRAPE_INTERVAL_MINUTES
+from src.computrabajo_scraper import ComputrabajoScraper, ComputrabajoConfig
+from src.bumeran_scraper import BumeranScraper, BumeranConfig
+from src.getonboard_scraper import GetOnBoardScraper, GetOnBoardConfig
+from src.occ_scraper import OCCScraper, OCCConfig
+from src.trabajando_scraper import TrabajandoScraper, TrabajandoConfig
+
+# ── Logging ───────────────────────────────────────────────
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format="%(asctime)s │ %(levelname)-8s │ %(name)s │ %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("auto-find-job")
+
+
+# ── Scrapers disponibles ──────────────────────────────────
+AVAILABLE_SCRAPERS = {
+    "computrabajo": {
+        "class": ComputrabajoScraper,
+        "config_class": ComputrabajoConfig,
+        "countries": ["ar", "mx", "co", "cl", "pe", "ec"],
+    },
+    "bumeran": {
+        "class": BumeranScraper,
+        "config_class": BumeranConfig,
+        "countries": ["ar", "mx", "pe", "ec", "pa", "ve"],
+    },
+    "getonboard": {
+        "class": GetOnBoardScraper,
+        "config_class": GetOnBoardConfig,
+        "countries": ["cl", "co", "mx", "ar", "pe", "remote"],
+    },
+    "occ": {
+        "class": OCCScraper,
+        "config_class": OCCConfig,
+        "countries": ["mx"],
+    },
+    "trabajando": {
+        "class": TrabajandoScraper,
+        "config_class": TrabajandoConfig,
+        "countries": ["cl", "pe", "co"],
+    },
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="🔍 Auto Find Job — Scraper de empleos LATAM con notificaciones Telegram"
+    )
+    parser.add_argument(
+        "--portals",
+        nargs="*",
+        default=list(AVAILABLE_SCRAPERS.keys()),
+        choices=list(AVAILABLE_SCRAPERS.keys()),
+        help="Portales a scrapear (default: todos)",
+    )
+    parser.add_argument(
+        "--country",
+        default="ar",
+        help="País (ar, mx, co, cl, pe, ec, remote). Default: ar",
+    )
+    parser.add_argument(
+        "--keywords",
+        nargs="*",
+        default=None,
+        help="Keywords de búsqueda separadas por espacio o coma (default: las del config)",
+    )
+    parser.add_argument(
+        "--pages",
+        type=int,
+        default=3,
+        help="Páginas a scrapear por keyword (default: 3)",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="Ejecutar en loop continuo cada SCRAPE_INTERVAL_MINUTES",
+    )
+    return parser
+
+
+def run_once(portals, country, keywords, pages):
+    """Ejecuta una ronda de scraping en los portales indicados."""
+    total_new = 0
+
+    for portal_name in portals:
+        info = AVAILABLE_SCRAPERS[portal_name]
+
+        # Verificar que el país sea compatible con el portal
+        if country not in info["countries"] and country != "remote":
+            logger.info("Saltando %s (no disponible en %s)", portal_name, country)
+            continue
+
+        # Construir config
+        config_kwargs = {"country": country, "pages_to_scrape": pages}
+        if keywords:
+            config_kwargs["keywords"] = keywords
+
+        config = info["config_class"](**config_kwargs)
+        scraper = info["class"](config)
+
+        try:
+            new_jobs = scraper.run()
+            total_new += len(new_jobs)
+        except Exception as exc:
+            logger.error("Error en %s: %s", portal_name, exc)
+
+    logger.info("═" * 50)
+    logger.info("TOTAL NUEVAS OFERTAS: %d", total_new)
+    logger.info("═" * 50)
+    return total_new
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+
+    logger.info("🚀 Auto Find Job — LATAM")
+    logger.info("Portales: %s", ", ".join(args.portals))
+    logger.info("País: %s", args.country)
+    logger.info("Keywords: %s", args.keywords or "default")
+
+    # Normalizar keywords: split por coma si se pasaron así
+    keywords = args.keywords
+    if keywords:
+        expanded = []
+        for kw in keywords:
+            expanded.extend(k.strip() for k in kw.split(",") if k.strip())
+        keywords = expanded
+
+    if args.loop:
+        logger.info("Modo loop activado (cada %d min)", SCRAPE_INTERVAL_MINUTES)
+        while True:
+            run_once(args.portals, args.country, keywords, args.pages)
+            logger.info("Esperando %d minutos...", SCRAPE_INTERVAL_MINUTES)
+            time.sleep(SCRAPE_INTERVAL_MINUTES * 60)
+    else:
+        run_once(args.portals, args.country, keywords, args.pages)
+
+
+if __name__ == "__main__":
+    main()
