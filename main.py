@@ -15,6 +15,7 @@ from src.getonboard_scraper import GetOnBoardScraper, GetOnBoardConfig
 from src.occ_scraper import OCCScraper, OCCConfig
 from src.trabajando_scraper import TrabajandoScraper, TrabajandoConfig
 from src.linkedin_scraper import LinkedInScraper, LinkedInConfig
+from src.linkedin_posts_scraper import LinkedInPostsScraper, LinkedInPostsConfig
 from src.report import print_ranked_report
 from src.job_matcher import score_job
 from src.db_manager import DatabaseManager
@@ -58,6 +59,11 @@ AVAILABLE_SCRAPERS = {
     "linkedin": {
         "class": LinkedInScraper,
         "config_class": LinkedInConfig,
+        "countries": ["ar", "mx", "co", "cl", "pe", "ec", "remote"],
+    },
+    "linkedin-posts": {
+        "class": LinkedInPostsScraper,
+        "config_class": LinkedInPostsConfig,
         "countries": ["ar", "mx", "co", "cl", "pe", "ec", "remote"],
     },
 }
@@ -117,11 +123,25 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Filtrar por fecha de scraping (YYYY-MM-DD). Default: todas",
     )
+    parser.add_argument(
+        "--today",
+        action="store_true",
+        help="Solo posts publicados HOY (solo aplica a linkedin-posts)",
+    )
     return parser
 
 
-def run_once(portals, country, keywords, pages):
+def run_once(portals, country, keywords, pages, today_only=False):
     """Ejecuta una ronda de scraping en los portales indicados."""
+    # Limpiar DB antes de scrapear: posts viejos fuera de la ventana de interés
+    db = DatabaseManager()
+    deleted = db.cleanup_old_jobs(keep_days_posts=3, keep_days_boards=7)
+    if deleted["posts"] or deleted["boards"]:
+        logger.info(
+            "🧹 Limpieza automática: %d LinkedIn Posts viejos + %d ofertas de job boards eliminadas",
+            deleted["posts"], deleted["boards"],
+        )
+
     total_new = 0
 
     for portal_name in portals:
@@ -140,6 +160,9 @@ def run_once(portals, country, keywords, pages):
         config_kwargs = {"country": effective_country, "pages_to_scrape": pages}
         if keywords:
             config_kwargs["keywords"] = keywords
+        # linkedin-posts soporta filtrado por fecha de publicación
+        if portal_name == "linkedin-posts" and today_only:
+            config_kwargs["today_only"] = True
 
         config = info["config_class"](**config_kwargs)
         scraper = info["class"](config)
@@ -195,11 +218,13 @@ def main():
     if args.loop:
         logger.info("Modo loop activado (cada %d min)", SCRAPE_INTERVAL_MINUTES)
         while True:
-            run_once(args.portals, args.country, keywords, args.pages)
+            run_once(args.portals, args.country, keywords, args.pages,
+                     today_only=args.today)
             logger.info("Esperando %d minutos...", SCRAPE_INTERVAL_MINUTES)
             time.sleep(SCRAPE_INTERVAL_MINUTES * 60)
     else:
-        run_once(args.portals, args.country, keywords, args.pages)
+        run_once(args.portals, args.country, keywords, args.pages,
+                 today_only=args.today)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ class DatabaseManager:
                 conn.execute("ALTER TABLE jobs ADD COLUMN score INTEGER DEFAULT 0")
             if "scraped_date" not in existing_cols:
                 conn.execute("ALTER TABLE jobs ADD COLUMN scraped_date TEXT")
+            if "posted_date" not in existing_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN posted_date TEXT")
             conn.commit()
         logger.info("Base de datos inicializada en %s", self.db_path)
 
@@ -57,15 +59,17 @@ class DatabaseManager:
 
     def save_job(self, portal: str, title: str, company: str,
                  location: str, url: str, description: str = "",
-                 salary: str = "", score: int = 0) -> bool:
+                 salary: str = "", score: int = 0,
+                 posted_date: str = "") -> bool:
         """Guarda una oferta nueva. Devuelve True si fue insertada."""
         if self.job_exists(url):
             return False
         with self._get_connection() as conn:
             conn.execute(
-                """INSERT INTO jobs (portal, title, company, location, url, description, salary, score, scraped_date)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (portal, title, company, location, url, description, salary, score, date.today().isoformat()),
+                """INSERT INTO jobs (portal, title, company, location, url, description, salary, score, scraped_date, posted_date)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (portal, title, company, location, url, description, salary, score,
+                 date.today().isoformat(), posted_date or None),
             )
             conn.commit()
         logger.debug("Guardada: %s – %s (score=%d)", title, company, score)
@@ -99,6 +103,35 @@ class DatabaseManager:
             query += " ORDER BY score DESC LIMIT ?"
             params.append(limit)
             return conn.execute(query, params).fetchall()
+
+    def cleanup_old_jobs(self, keep_days_posts: int = 3, keep_days_boards: int = 7) -> dict:
+        """
+        Elimina ofertas antiguas para mantener la DB limpia.
+        - LinkedIn Posts: borra filas con posted_date < hoy - keep_days_posts
+        - Otros portales (job boards): borra filas con scraped_date < hoy - keep_days_boards
+        Devuelve {'posts': N, 'boards': N} con las cantidades borradas.
+        """
+        with self._get_connection() as conn:
+            # LinkedIn Posts: limpiar por posted_date
+            cur_posts = conn.execute(
+                "DELETE FROM jobs WHERE portal = 'LinkedIn Posts' AND posted_date IS NOT NULL "
+                "AND posted_date < date('now', ?)",
+                (f"-{keep_days_posts} days",),
+            )
+            # Otros portales: limpiar por scraped_date
+            cur_boards = conn.execute(
+                "DELETE FROM jobs WHERE portal != 'LinkedIn Posts' AND scraped_date IS NOT NULL "
+                "AND scraped_date < date('now', ?)",
+                (f"-{keep_days_boards} days",),
+            )
+            conn.commit()
+        deleted = {"posts": cur_posts.rowcount, "boards": cur_boards.rowcount}
+        if deleted["posts"] or deleted["boards"]:
+            logger.info(
+                "Limpieza DB: %d LinkedIn Posts viejos, %d ofertas de job boards viejas eliminadas",
+                deleted["posts"], deleted["boards"],
+            )
+        return deleted
 
     def update_scores(self, scorer_fn):
         """Re-calcula scores para todas las ofertas sin score."""
