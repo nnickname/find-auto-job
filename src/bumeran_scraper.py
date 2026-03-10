@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 
 from config.base_config import BaseConfig
 from src.base_scraper import BaseScraper, JobOffer
+from src.job_matcher import score_job
 from src.playwright_helper import is_playwright_available, fetch_rendered_html
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,11 @@ class BumeranScraper(BaseScraper):
                 logger.info("[%s] %d ofertas encontradas", portal, len(jobs))
 
                 for job in jobs:
+                    result = score_job(
+                        title=job.title, company=job.company,
+                        description=job.description, location=job.location,
+                        salary=job.salary,
+                    )
                     is_new = self.db.save_job(
                         portal=job.portal,
                         title=job.title,
@@ -189,6 +195,7 @@ class BumeranScraper(BaseScraper):
                         url=job.url,
                         description=job.description,
                         salary=job.salary,
+                        score=result["score"],
                     )
                     if is_new:
                         all_new_jobs.append(job)

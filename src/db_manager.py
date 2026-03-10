@@ -5,6 +5,8 @@ Evita duplicados para no enviar notificaciones repetidas.
 import sqlite3
 import logging
 import os
+from datetime import date
+
 from config.settings import DB_PATH
 
 logger = logging.getLogger(__name__)
@@ -25,17 +27,25 @@ class DatabaseManager:
         with self._get_connection() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS jobs (
-                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    portal      TEXT    NOT NULL,
-                    title       TEXT    NOT NULL,
-                    company     TEXT,
-                    location    TEXT,
-                    url         TEXT    NOT NULL UNIQUE,
-                    description TEXT,
-                    salary      TEXT,
-                    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    portal        TEXT    NOT NULL,
+                    title         TEXT    NOT NULL,
+                    company       TEXT,
+                    location      TEXT,
+                    url           TEXT    NOT NULL UNIQUE,
+                    description   TEXT,
+                    salary        TEXT,
+                    score         INTEGER DEFAULT 0,
+                    scraped_date  TEXT,
+                    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # Migración: agregar columnas si la tabla ya existía sin ellas
+            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "score" not in existing_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN score INTEGER DEFAULT 0")
+            if "scraped_date" not in existing_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN scraped_date TEXT")
             conn.commit()
         logger.info("Base de datos inicializada en %s", self.db_path)
 
@@ -47,18 +57,18 @@ class DatabaseManager:
 
     def save_job(self, portal: str, title: str, company: str,
                  location: str, url: str, description: str = "",
-                 salary: str = "") -> bool:
+                 salary: str = "", score: int = 0) -> bool:
         """Guarda una oferta nueva. Devuelve True si fue insertada."""
         if self.job_exists(url):
             return False
         with self._get_connection() as conn:
             conn.execute(
-                """INSERT INTO jobs (portal, title, company, location, url, description, salary)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (portal, title, company, location, url, description, salary),
+                """INSERT INTO jobs (portal, title, company, location, url, description, salary, score, scraped_date)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (portal, title, company, location, url, description, salary, score, date.today().isoformat()),
             )
             conn.commit()
-        logger.debug("Guardada: %s – %s", title, company)
+        logger.debug("Guardada: %s – %s (score=%d)", title, company, score)
         return True
 
     def get_recent_jobs(self, portal: str = "", limit: int = 20):
@@ -75,3 +85,35 @@ class DatabaseManager:
                     (limit,),
                 )
             return cursor.fetchall()
+
+    def get_top_jobs(self, min_score: int = 0, scraped_date: str = "",
+                     limit: int = 50):
+        """Devuelve ofertas rankeadas por score."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            query = "SELECT * FROM jobs WHERE score >= ?"
+            params: list = [min_score]
+            if scraped_date:
+                query += " AND scraped_date = ?"
+                params.append(scraped_date)
+            query += " ORDER BY score DESC LIMIT ?"
+            params.append(limit)
+            return conn.execute(query, params).fetchall()
+
+    def update_scores(self, scorer_fn):
+        """Re-calcula scores para todas las ofertas sin score."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, title, company, description, location, salary FROM jobs WHERE score = 0 OR score IS NULL"
+            ).fetchall()
+            updated = 0
+            for row in rows:
+                result = scorer_fn(
+                    title=row[1], company=row[2] or "",
+                    description=row[3] or "", location=row[4] or "",
+                    salary=row[5] or "",
+                )
+                conn.execute("UPDATE jobs SET score = ? WHERE id = ?", (result["score"], row[0]))
+                updated += 1
+            conn.commit()
+            return updated

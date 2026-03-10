@@ -14,6 +14,10 @@ from src.bumeran_scraper import BumeranScraper, BumeranConfig
 from src.getonboard_scraper import GetOnBoardScraper, GetOnBoardConfig
 from src.occ_scraper import OCCScraper, OCCConfig
 from src.trabajando_scraper import TrabajandoScraper, TrabajandoConfig
+from src.linkedin_scraper import LinkedInScraper, LinkedInConfig
+from src.report import print_ranked_report
+from src.job_matcher import score_job
+from src.db_manager import DatabaseManager
 
 # ── Logging ───────────────────────────────────────────────
 logging.basicConfig(
@@ -51,6 +55,11 @@ AVAILABLE_SCRAPERS = {
         "config_class": TrabajandoConfig,
         "countries": ["cl", "pe", "co"],
     },
+    "linkedin": {
+        "class": LinkedInScraper,
+        "config_class": LinkedInConfig,
+        "countries": ["ar", "mx", "co", "cl", "pe", "ec", "remote"],
+    },
 }
 
 
@@ -87,6 +96,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ejecutar en loop continuo cada SCRAPE_INTERVAL_MINUTES",
     )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Mostrar reporte rankeado de ofertas según tu CV",
+    )
+    parser.add_argument(
+        "--rescore",
+        action="store_true",
+        help="Re-calcular scores de ofertas existentes en la DB",
+    )
+    parser.add_argument(
+        "--min-score",
+        type=int,
+        default=0,
+        help="Score mínimo para el reporte (default: 0)",
+    )
+    parser.add_argument(
+        "--date",
+        default="",
+        help="Filtrar por fecha de scraping (YYYY-MM-DD). Default: todas",
+    )
     return parser
 
 
@@ -97,13 +127,17 @@ def run_once(portals, country, keywords, pages):
     for portal_name in portals:
         info = AVAILABLE_SCRAPERS[portal_name]
 
-        # Verificar que el país sea compatible con el portal
+        # Si el país no es compatible, usar el primer país soportado del portal
+        effective_country = country
         if country not in info["countries"] and country != "remote":
-            logger.info("Saltando %s (no disponible en %s)", portal_name, country)
-            continue
+            effective_country = info["countries"][0]
+            logger.info(
+                "%s no opera en %s, usando %s en su lugar",
+                portal_name, country, effective_country,
+            )
 
         # Construir config
-        config_kwargs = {"country": country, "pages_to_scrape": pages}
+        config_kwargs = {"country": effective_country, "pages_to_scrape": pages}
         if keywords:
             config_kwargs["keywords"] = keywords
 
@@ -127,6 +161,25 @@ def main():
     args = parser.parse_args()
 
     logger.info("🚀 Auto Find Job — LATAM")
+
+    # Modo reporte: mostrar ranking sin scrapear
+    if args.report:
+        from datetime import date as dt_date
+        report_date = args.date or dt_date.today().isoformat()
+        print_ranked_report(
+            min_score=args.min_score,
+            scraped_date=report_date,
+            limit=50,
+        )
+        return
+
+    # Re-calcular scores
+    if args.rescore:
+        db = DatabaseManager()
+        updated = db.update_scores(score_job)
+        logger.info("Scores actualizados: %d ofertas", updated)
+        return
+
     logger.info("Portales: %s", ", ".join(args.portals))
     logger.info("País: %s", args.country)
     logger.info("Keywords: %s", args.keywords or "default")

@@ -15,6 +15,7 @@ from config.base_config import BaseConfig
 from config.settings import USER_AGENT, REQUEST_TIMEOUT
 from src.db_manager import DatabaseManager
 from src.telegram_notifier import TelegramNotifier
+from src.job_matcher import score_job
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,11 @@ class BaseScraper(ABC):
                 logger.info("[%s] %d ofertas encontradas", portal, len(jobs))
 
                 for job in jobs:
+                    result = score_job(
+                        title=job.title, company=job.company,
+                        description=job.description, location=job.location,
+                        salary=job.salary,
+                    )
                     is_new = self.db.save_job(
                         portal=job.portal,
                         title=job.title,
@@ -100,6 +106,7 @@ class BaseScraper(ABC):
                         url=job.url,
                         description=job.description,
                         salary=job.salary,
+                        score=result["score"],
                     )
                     if is_new:
                         all_new_jobs.append(job)
